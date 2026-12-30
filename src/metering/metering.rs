@@ -103,7 +103,7 @@ impl MeteringSubject for PropertySnapshot {
 
     fn record_evaluation(&self, entity: &impl Entity, segment: Option<&Segment>) {
         if let Some(recorder) = self.get_metering_sender() {
-            if let Err(e) = recorder
+            if let Err(_e) = recorder
                 .evaluation_event_sender
                 .send(EvaluationEvent::Property(EvaluationEventData {
                     subject_id: SubjectId::Property(self.property_id.clone()),
@@ -111,10 +111,7 @@ impl MeteringSubject for PropertySnapshot {
                     segment_id: segment.map(|s| s.segment_id.clone()),
                 }))
             {
-                warn!(
-                    "Fail to enqueue metering data for property '{}': {e}",
-                    self.name
-                );
+                warn!("Fail to enqueue metering data for property");
             }
         }
     }
@@ -127,7 +124,7 @@ impl MeteringSubject for FeatureSnapshot {
 
     fn record_evaluation(&self, entity: &impl Entity, segment: Option<&Segment>) {
         if let Some(recorder) = self.get_metering_sender() {
-            if let Err(e) = recorder
+            if let Err(_e) = recorder
                 .evaluation_event_sender
                 .send(EvaluationEvent::Feature(EvaluationEventData {
                     subject_id: SubjectId::Feature(self.feature_id.clone()),
@@ -135,10 +132,7 @@ impl MeteringSubject for FeatureSnapshot {
                     segment_id: segment.map(|s| s.segment_id.clone()),
                 }))
             {
-                warn!(
-                    "Fail to enqueue metering data for feature '{}': {e}",
-                    self.name
-                );
+                warn!("Fail to enqueue metering data for feature");
             }
         }
     }

@@ -1,7 +1,7 @@
 # Use 'pre-commit autoupdate' to upgrade them
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v5.0.0
+    rev: v6.0.0
     hooks:
       # - id: no-commit-to-branch
       - id: check-yaml

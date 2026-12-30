@@ -188,8 +188,8 @@ impl ServerClientImpl {
     }
 
     fn build_authorization_header(&self) -> NetworkResult<HeaderValue> {
-        let bearer = format!("Bearer {}", self.token_provider.get_access_token()?);
-        HeaderValue::from_str(&bearer)
+        let value = self.token_provider.authorization_header_value()?;
+        HeaderValue::from_str(&value)
             .map_err(|_| NetworkError::InvalidHeaderValue("Authorization".to_string()))
     }
 }
