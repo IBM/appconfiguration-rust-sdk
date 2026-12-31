@@ -22,6 +22,36 @@ use serde::Deserialize;
 
 pub trait TokenProvider: std::fmt::Debug + Send + Sync {
     fn get_access_token(&self) -> NetworkResult<String>;
+
+    /// Value of the `Authorization` header: `Bearer <token>` by default.
+    fn authorization_header_value(&self) -> NetworkResult<String> {
+        Ok(format!("Bearer {}", self.get_access_token()?))
+    }
+}
+
+/// Used with a relay proxy: no IAM call is made and the raw API key is sent
+/// as the `Authorization` header value, without the `Bearer` prefix.
+#[derive(Debug)]
+pub(crate) struct ApiKeyTokenProvider {
+    apikey: String,
+}
+
+impl ApiKeyTokenProvider {
+    pub fn new(apikey: &str) -> Self {
+        Self {
+            apikey: apikey.to_string(),
+        }
+    }
+}
+
+impl TokenProvider for ApiKeyTokenProvider {
+    fn get_access_token(&self) -> NetworkResult<String> {
+        Ok(self.apikey.clone())
+    }
+
+    fn authorization_header_value(&self) -> NetworkResult<String> {
+        Ok(self.apikey.clone())
+    }
 }
 
 #[derive(Debug, Default)]
@@ -171,6 +201,25 @@ mod tests {
 
     #[cfg(not(feature = "tls-rustls-no-provider"))]
     fn install_test_crypto_provider() {}
+
+    #[test]
+    fn test_api_key_provider_sends_raw_key_without_bearer() {
+        let provider = ApiKeyTokenProvider::new("my-key");
+        assert_eq!(provider.get_access_token().unwrap(), "my-key");
+        assert_eq!(provider.authorization_header_value().unwrap(), "my-key");
+    }
+
+    #[test]
+    fn test_default_authorization_header_value_has_bearer() {
+        #[derive(Debug)]
+        struct Fixed;
+        impl TokenProvider for Fixed {
+            fn get_access_token(&self) -> NetworkResult<String> {
+                Ok("tok".to_string())
+            }
+        }
+        assert_eq!(Fixed.authorization_header_value().unwrap(), "Bearer tok");
+    }
 
     #[test]
     fn test_access_token() {

@@ -33,6 +33,8 @@ pub struct AppConfiguration {
     runtime_emitter: RuntimeEventEmitter,
     /// Set by [`AppConfiguration::override_service_url`] before `init()`.
     service_url_override: Option<String>,
+    /// Set by [`AppConfiguration::set_relay_proxy_endpoint`] before `init()`.
+    relay_proxy: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -142,6 +144,25 @@ impl AppConfiguration {
         self.service_url_override = Some(url.to_string());
     }
 
+    /// Points the SDK to a relay proxy instead of the App Configuration service.
+    ///
+    /// Must be called **before** [`AppConfiguration::init()`]. An empty `url` is ignored.
+    ///
+    /// No IAM token is requested in this mode: the API key given to `init()` is sent as
+    /// the `Authorization` header. The private endpoint setting is ignored.
+    ///
+    /// ```ignore
+    /// sdk.set_relay_proxy_endpoint("https://my-relay-proxy.example.com");
+    /// sdk.init(region, guid, apikey)?;
+    /// ```
+    pub fn set_relay_proxy_endpoint(&mut self, url: &str) {
+        if url.is_empty() {
+            return;
+        }
+        self.service_url_override = Some(url.to_string());
+        self.relay_proxy = true;
+    }
+
     /// Controls whether the SDK should use the IBM Cloud private endpoint.
     pub fn use_private_endpoint(&mut self, use_private_endpoint: bool) {
         match self.init_state.as_mut() {
@@ -177,10 +198,11 @@ impl AppConfiguration {
             .unwrap_or(false);
 
         // Resolve URLs once at init time so set_context() can just pass them through.
-        let resolved_urls = match &self.service_url_override {
+        let mut resolved_urls = match &self.service_url_override {
             Some(url) => resolve_urls_from_service_override(url, use_private_endpoint),
             None => ResolvedUrls::default(),
         };
+        resolved_urls.relay_proxy = self.relay_proxy;
 
         self.init_state = Some(InitState {
             apikey: apikey.to_string(),
@@ -271,6 +293,19 @@ impl AppConfiguration {
 
     pub fn emitter(&self) -> RuntimeEventEmitter {
         self.runtime_emitter.clone()
+    }
+
+    /// Immediately flush all pending analytics data to the server.
+    ///
+    /// Normally the analytics background thread sends data automatically every
+    /// 5 minutes or when the buffer exceeds 30 entries.  Call this to force an
+    /// immediate send — useful in short-lived processes or after a burst of
+    /// events.
+    ///
+    pub fn flush_records(&self) {
+        if let Some(client) = self.client.as_ref() {
+            client.flush_records();
+        }
     }
 }
 
@@ -557,5 +592,49 @@ mod tests {
         let state = sdk.init_state.unwrap();
         assert!(state.resolved_urls.service_no_ssl);
         assert_eq!(state.resolved_urls.service_port_override, Some(8080));
+    }
+
+    // ── set_relay_proxy_endpoint ──────────────────────────────────────────────
+
+    #[test]
+    fn relay_proxy_sets_url_and_flag() {
+        let mut sdk = AppConfiguration::new();
+        sdk.set_relay_proxy_endpoint("http://localhost:9000");
+        sdk.init("us-south", "guid-1", "apikey-1").unwrap();
+
+        let urls = sdk.init_state.unwrap().resolved_urls;
+        assert!(urls.relay_proxy);
+        assert_eq!(urls.service_host_override.as_deref(), Some("localhost"));
+        assert_eq!(urls.service_port_override, Some(9000));
+        assert!(urls.service_no_ssl);
+    }
+
+    #[test]
+    fn relay_proxy_empty_url_is_ignored() {
+        let mut sdk = AppConfiguration::new();
+        sdk.set_relay_proxy_endpoint("");
+        sdk.init("us-south", "guid-1", "apikey-1").unwrap();
+
+        let urls = sdk.init_state.unwrap().resolved_urls;
+        assert!(!urls.relay_proxy);
+        assert!(urls.service_host_override.is_none());
+    }
+
+    #[test]
+    fn relay_proxy_not_set_by_default_or_by_override_service_url() {
+        let mut sdk = AppConfiguration::new();
+        sdk.override_service_url("https://dndev.apprapp.test.cloud.ibm.com");
+        sdk.init("us-south", "guid-1", "apikey-1").unwrap();
+        assert!(!sdk.init_state.unwrap().resolved_urls.relay_proxy);
+    }
+
+    #[test]
+    fn relay_proxy_must_be_set_before_init() {
+        let mut sdk = AppConfiguration::new();
+        sdk.init("us-south", "guid-1", "apikey-1").unwrap();
+        sdk.set_relay_proxy_endpoint("http://localhost:9000");
+        sdk.init("us-south", "guid-1", "apikey-1").unwrap();
+
+        assert!(!sdk.init_state.unwrap().resolved_urls.relay_proxy);
     }
 }

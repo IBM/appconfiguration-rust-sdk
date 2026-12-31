@@ -57,7 +57,10 @@ impl MeteringClient for MeteringClientHttp {
         let response = client
             .post(url)
             .header("User-Agent", SDK_USER_AGENT)
-            .bearer_auth(self.token_provider.get_access_token()?)
+            .header(
+                "Authorization",
+                self.token_provider.authorization_header_value()?,
+            )
             .json(data)
             .send()
             .map_err(|e| MeteringError::from(NetworkError::ReqwestError(e)))?;
@@ -137,6 +140,30 @@ pub(crate) mod tests {
         let result = client.push_metering_data("example_guid", &data);
 
         assert!(result.is_ok());
+        mock.assert();
+    }
+
+    /// With the API key provider (relay proxy) the raw key is sent, without "Bearer".
+    #[test]
+    fn test_relay_proxy_sends_raw_api_key() {
+        install_test_crypto_provider();
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/events/v1/instances/example_guid/usage")
+                .header("Authorization", "raw-key");
+            then.status(200);
+        });
+
+        let client = MeteringClientHttp::new(
+            ServiceAddress::new_without_ssl(server.host(), Some(server.port()), None),
+            Arc::new(Box::new(crate::network::ApiKeyTokenProvider::new(
+                "raw-key",
+            ))),
+        );
+        let data = MeteringDataJson::new("test".to_string(), "dev".to_string());
+
+        assert!(client.push_metering_data("example_guid", &data).is_ok());
         mock.assert();
     }
 

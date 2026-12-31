@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::HashMap;
+
 use super::AppConfigurationClient;
 use crate::entity::Entity;
 use crate::models::FeatureSnapshot;
@@ -68,6 +70,17 @@ impl Feature for FeatureProxy<'_> {
         self.client
             .get_feature(&self.feature_id)?
             .get_current_value(entity)
+    }
+
+    fn track(
+        &self,
+        event_key: &str,
+        entity_id: &str,
+        entity_attributes: Option<&HashMap<String, Value>>,
+    ) {
+        if let Ok(snapshot) = self.client.get_feature(&self.feature_id) {
+            snapshot.track(event_key, entity_id, entity_attributes);
+        }
     }
 
     fn get_value_into<T: TryFrom<Value, Error = crate::Error>>(

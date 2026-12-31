@@ -1,6 +1,6 @@
 [package]
 name = "ibm-appconfiguration-rust-sdk"
-version = "0.1.0-rc.1"
+version = "0.1.0"
 authors = ["IBM"]
 edition = "2024"
 description = "The IBM Cloud App Configuration Rust SDK is used to perform feature flag and property evaluation based on the configuration on IBM Cloud App Configuration service."
@@ -57,7 +57,7 @@ dotenvy = "0.15.7"
 env_logger = "0.11"
 rstest = "0.26.0"
 httpmock = "0.8.0"
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring"] }
 
 [badges]
 github = { repository = "IBM/appconfiguration-rust-sdk" }

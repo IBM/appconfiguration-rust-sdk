@@ -17,16 +17,18 @@ mod matches_attributes;
 mod rule_operator;
 
 use crate::Value;
+use crate::analytics::record::MetricDescriptor;
 use crate::entity::Entity;
 use crate::errors::Error;
 use crate::errors::Result;
-use crate::models::{DELIMITER, ROLLOUT_TYPE_PROGRESSIVE};
+use crate::models::{DELIMITER, ROLLOUT_TYPE_GUARDED, ROLLOUT_TYPE_PROGRESSIVE};
 use crate::network::serialization::{Segment, SegmentRule, ValueType};
 use crate::segment_evaluation::matches_attributes::MatchesAttributes;
 use crate::utils::{get_current_rollout_percentage, parse_rollout_configuration_phases};
 use chrono::Utc;
 use errors::SegmentEvaluationError;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TargetingRules {
@@ -42,10 +44,11 @@ pub(crate) struct TargetingRules {
 impl TargetingRules {
     pub(crate) fn new(
         segments: HashMap<String, Segment>,
-        segment_rules: Vec<SegmentRule>,
+        mut segment_rules: Vec<SegmentRule>,
         r#type: ValueType,
         feature_id: Option<&str>,
     ) -> Self {
+        segment_rules.sort_by_key(|rule| rule.order);
         let mut rollout_config_map = HashMap::new();
 
         if let Some(feature_id) = feature_id {
@@ -78,6 +81,18 @@ impl TargetingRules {
         self.segment_rules.is_empty()
     }
 
+    /// Finds the first [`TargetingRule`] (by `order`) whose segments match the given attributes.
+    ///
+    /// Only the segment check is performed: no rollout is computed and nothing is recorded.
+    pub(crate) fn find_matched_targeting_rule(
+        &self,
+        attributes: &HashMap<String, Value>,
+    ) -> Result<Option<TargetingRule<'_>>> {
+        Ok(self
+            .find_rule_and_segment_for_attributes(attributes)?
+            .map(|(rule, _)| rule))
+    }
+
     /// Finds the [`TargetingRule`] and the [`Segment`] which a given entity can be associated to.
     /// Note: A feature/property can have multiple TargetingRules, which define a specific feature/property value. One TargetingRule can point to multiple Segments. Rules and Segments are iterated in order and the first match is reported.
     /// TODO: A TargetingRule can have Rules and Segments also have Rules. Those are easily confused. Especially, as TargetingRules are sometimes referred to as SegmentRules, which causes even greater confusion.
@@ -85,11 +100,18 @@ impl TargetingRules {
         &self,
         entity: &impl Entity,
     ) -> Result<Option<(TargetingRule<'_>, &Segment)>> {
+        self.find_rule_and_segment_for_attributes(&entity.get_attributes())
+    }
+
+    fn find_rule_and_segment_for_attributes(
+        &self,
+        attributes: &HashMap<String, Value>,
+    ) -> Result<Option<(TargetingRule<'_>, &Segment)>> {
         for segment_rule in self.segment_rules.iter() {
             if let Some(segment) = find_segment_of_targeting_rule_which_applies_to_entity(
                 &self.segments,
                 segment_rule,
-                entity,
+                attributes,
             )? {
                 return Ok(Some((
                     TargetingRule {
@@ -123,20 +145,50 @@ impl TargetingRule<'_> {
         self.segment_rule.order
     }
 
-    pub(crate) fn entity_id_for_hash(&self, entity_id: String) -> String {
-        if self.segment_rule.rollout_type.as_deref() == Some(ROLLOUT_TYPE_PROGRESSIVE) {
-            if let Some(rollout_config) = &self.segment_rule.rollout_configuration {
-                // Append start_at for entity-stability in progressive rollout
-                return format!("{}{}", entity_id, rollout_config.start_at);
+    pub(crate) fn entity_id_for_hash(&self, entity_id: String, feature_id: &str) -> String {
+        match self.segment_rule.rollout_type.as_deref() {
+            Some(ROLLOUT_TYPE_PROGRESSIVE) => {
+                if let Some(rollout_config) = &self.segment_rule.rollout_configuration {
+                    // entityId:featureId:start_at
+                    format!("{}:{}:{}", entity_id, feature_id, rollout_config.start_at)
+                } else {
+                    entity_id
+                }
+            }
+            Some(ROLLOUT_TYPE_GUARDED) => {
+                // entityId:featureId:rolloutId
+                let rid = self.segment_rule.rollout_id.as_deref().unwrap_or("");
+                format!("{}:{}:{}", entity_id, feature_id, rid)
+            }
+            _ => {
+                // MANUAL or unset — entityId:featureId
+                format!("{}:{}", entity_id, feature_id)
             }
         }
-        entity_id
+    }
+
+    pub(crate) fn rollout_type(&self) -> Option<&str> {
+        self.segment_rule.rollout_type.as_deref()
+    }
+
+    pub(crate) fn rollout_id(&self) -> Option<&str> {
+        self.segment_rule.rollout_id.as_deref()
+    }
+
+    /// Returns the metric map of the [`TargetingRule`]; empty when the rule has none.
+    pub(crate) fn metric_map(&self) -> &HashMap<String, Vec<MetricDescriptor>> {
+        static EMPTY: OnceLock<HashMap<String, Vec<MetricDescriptor>>> = OnceLock::new();
+        self.segment_rule
+            .metric_map
+            .as_ref()
+            .unwrap_or_else(|| EMPTY.get_or_init(HashMap::new))
     }
 
     /// Returns the rollout percentage using the following logic:
     /// * If there is not rollout percentage in the [`TargetingRule`] it returns an error
     /// * If the rollout value in the [`TargetingRule`] is equal to "$default" it will return
-    ///   the given `default` argument.
+    ///   the given `default` argument, except for GUARDED rules, which always carry their
+    ///   own percentage (a "$default" value is an error).
     /// * Otherwise it will return the rollout value from the [`TargetingRule`] converted to u32
     pub(crate) fn rollout_percentage(&self, default: u32) -> Result<u32> {
         if self.segment_rule.rollout_type.as_deref() == Some(ROLLOUT_TYPE_PROGRESSIVE) {
@@ -144,9 +196,20 @@ impl TargetingRule<'_> {
                 let key = format!("{}{}{}", self.feature_id, DELIMITER, rule_id);
                 if let Some(btree) = self.rollout_config_map.get(&key) {
                     let current_time_ms = Utc::now().timestamp_millis();
-                    return Ok(get_current_rollout_percentage(btree, current_time_ms));
+                    let pct = get_current_rollout_percentage(btree, current_time_ms);
+                    // TODO: remove — debug print for progressive rollout validation
+                    log::debug!(
+                        "[PROGRESSIVE_ROLLOUT] feature_id={} rule_id={} computed_percentage={}",
+                        self.feature_id,
+                        rule_id,
+                        pct
+                    );
+                    return Ok(pct);
                 }
             }
+            // btree missing (no rule_id, or key not in map): fall back to 0.
+            // Matches Python: segment_rollout_percentage = 0 when rollout_map is None.
+            return Ok(0);
         }
 
         self.segment_rule
@@ -154,6 +217,11 @@ impl TargetingRule<'_> {
             .as_ref()
             .map(|v| {
                 if v.is_default() {
+                    if self.segment_rule.rollout_type.as_deref() == Some(ROLLOUT_TYPE_GUARDED) {
+                        return Err(Error::ProtocolError(
+                            "Guarded rollout percentage cannot be $default.".to_string(),
+                        ));
+                    }
                     Ok(default)
                 } else {
                     let value: u64 = v.as_u64().ok_or(Error::ProtocolError(
@@ -190,14 +258,16 @@ impl TargetingRule<'_> {
 fn find_segment_of_targeting_rule_which_applies_to_entity<'a>(
     segments: &'a HashMap<String, Segment>,
     segment_rule: &SegmentRule,
-    entity: &impl Entity,
+    attributes: &HashMap<String, Value>,
 ) -> std::result::Result<Option<&'a Segment>, SegmentEvaluationError> {
     // NOTE: In the JSON model the targeted segments (list of list) are called "rules" of a targeting rule.
     let targeted_segment_list_of_list = &segment_rule.rules;
     for targeted_segment_list in targeted_segment_list_of_list.iter() {
-        if let Some(segment) =
-            find_segment_which_applies_to_entity(segments, &targeted_segment_list.segments, entity)?
-        {
+        if let Some(segment) = find_segment_which_applies_to_entity(
+            segments,
+            &targeted_segment_list.segments,
+            attributes,
+        )? {
             return Ok(Some(segment));
         }
     }
@@ -208,13 +278,13 @@ fn find_segment_of_targeting_rule_which_applies_to_entity<'a>(
 fn find_segment_which_applies_to_entity<'a>(
     segments: &'a HashMap<String, Segment>,
     segment_ids: &[String],
-    entity: &impl Entity,
+    attributes: &HashMap<String, Value>,
 ) -> std::result::Result<Option<&'a Segment>, SegmentEvaluationError> {
     Ok(segment_ids
         .iter()
         .map(|segment_id| match segments.get(segment_id) {
             Some(segment) => segment
-                .matches_attributes(&entity.get_attributes())
+                .matches_attributes(attributes)
                 .map(|v| v.then_some(segment)),
             None => Err(SegmentEvaluationError::SegmentIdNotFound(
                 segment_id.clone(),
@@ -361,5 +431,34 @@ pub mod tests {
         assert_eq!(error.segment_id, "some_segment_id_1");
         assert_eq!(error.segment_rule_attribute_name, "name");
         assert_eq!(error.value, "heinz");
+    }
+
+    #[rstest]
+    fn test_metric_map_getter(
+        some_segments: HashMap<String, Segment>,
+        some_segment_rules: Vec<SegmentRule>,
+    ) {
+        let attrs = HashMap::from([("name".into(), Value::from("peter".to_string()))]);
+        let metric = MetricDescriptor {
+            id: "m1".into(),
+            metric_type: "count".into(),
+        };
+
+        // absent -> empty map
+        let rules = TargetingRules::new(
+            some_segments.clone(),
+            some_segment_rules.clone(),
+            ValueType::String,
+            None,
+        );
+        let rule = rules.find_matched_targeting_rule(&attrs).unwrap().unwrap();
+        assert!(rule.metric_map().is_empty());
+
+        // present
+        let mut with_map = some_segment_rules;
+        with_map[0].metric_map = Some(HashMap::from([("ev".to_string(), vec![metric])]));
+        let rules = TargetingRules::new(some_segments, with_map, ValueType::String, None);
+        let rule = rules.find_matched_targeting_rule(&attrs).unwrap().unwrap();
+        assert_eq!(rule.metric_map()["ev"][0].id, "m1");
     }
 }
