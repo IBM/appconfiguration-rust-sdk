@@ -251,7 +251,7 @@ impl FeatureSnapshot {
     }
 
     /// Emit a GUARDED_EVALUATION analytics event, classifying the entity into
-    /// target / original / outside per the Python `add_guarded_evaluation_entry` logic.
+    /// target / original / outside.
     fn record_guarded_evaluation(
         &self,
         rollout_id: String,
@@ -278,10 +278,7 @@ impl FeatureSnapshot {
 
     fn normalized_hash(data: &str) -> u32 {
         let hash = murmur3_32(&mut Cursor::new(data), 0).expect("Cannot hash the value.");
-        // Python uses `max_hash_value = pow(2, 32) = 4_294_967_296` — NOT u32::MAX.
-        // Using u32::MAX here would give 100 for hash == u32::MAX, pushing one entity
-        // outside the [0, 99] range and breaking group assignment determinism.
-        const MAX_HASH_VALUE: f64 = 4_294_967_296.0; // 2^32, same as Python
+        const MAX_HASH_VALUE: f64 = 4_294_967_296.0; // 2^32
         (f64::from(hash) / MAX_HASH_VALUE * 100.0) as u32
     }
 
@@ -310,7 +307,6 @@ impl FeatureSnapshot {
                     }
                 }
                 // btree is missing (parse failed or rollout_configuration absent):
-                // Python returns rollout_percentage=0 here (rollout_map is None → 0%).
                 // Use 0 so no entity is enabled — safe/conservative fallback.
                 (0, entity.get_id())
             }
@@ -1065,10 +1061,8 @@ pub mod tests {
         }
     }
 
-    // ── hash sanity (matches Python comment at top of test_guarded_rollout.py) ──
-
     #[test]
-    fn test_guarded_hash_values_match_python_reference() {
+    fn test_guarded_hash_values() {
         // key = "entityId:gf-1:rid-1"
         let hash =
             |eid: &str| FeatureSnapshot::normalized_hash(&format!("{}:{}:{}", eid, GF1, RID1));
@@ -1089,7 +1083,7 @@ pub mod tests {
     }
 
     #[test]
-    fn test_guarded_segment_hash_values_match_python_reference() {
+    fn test_guarded_segment_hash_values() {
         // key = "entityId:gf-1:seg-rid-1"
         let hash =
             |eid: &str| FeatureSnapshot::normalized_hash(&format!("{}:{}:{}", eid, GF1, SEG_RID1));
