@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::HashMap;
+
 use crate::errors::Result;
 use crate::{Entity, FeatureEvaluationResult, Value};
 
@@ -84,4 +86,28 @@ pub trait Feature {
     fn get_feature_data_format(&self) -> Result<Option<String>>;
 
     fn get_current_value(&self, entity: &impl Entity) -> Result<FeatureEvaluationResult>;
+
+    /// Records a business metric event for a Guarded Rollout feature.
+    ///
+    /// Call this after `get_current_value()` to track that an entity performed
+    /// a meaningful action (e.g. a conversion). IBM App Configuration will use
+    /// the collected data to measure the impact of the guarded rollout.
+    ///
+    /// * `event_key` — the metric key configured on the feature (e.g. `"checkout"`).
+    /// * `entity_id` — the same entity ID used when calling `get_current_value()`.
+    /// * `entity_attributes` — the same attributes used when calling `get_current_value()`
+    ///   (`None` or empty if none were used).
+    ///   * If they match a targeting rule with a guarded rollout, the metric is recorded
+    ///     for that rule.
+    ///   * If they match a targeting rule without a guarded rollout, nothing is recorded.
+    ///   * If they are empty or match no rule, the metric is recorded for the feature-level
+    ///     guarded rollout, if there is one.
+    ///
+    ///   Attributes are required when the guarded rollout is on a targeting rule.
+    fn track(
+        &self,
+        event_key: &str,
+        entity_id: &str,
+        entity_attributes: Option<&HashMap<String, Value>>,
+    );
 }

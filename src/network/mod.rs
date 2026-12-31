@@ -22,7 +22,7 @@ pub(crate) use http_client::ServerClientImpl;
 pub use http_client::ServiceAddress;
 pub(crate) use http_client::ServiceAddressProtocol;
 pub use token_provider::TokenProvider;
-pub(crate) use token_provider::TokenProviderImpl;
+pub(crate) use token_provider::{ApiKeyTokenProvider, TokenProviderImpl};
 pub(crate) mod live_configuration;
 pub(crate) use cache_file::CacheFile;
 pub use errors::NetworkError;

@@ -14,8 +14,8 @@
 // TODO : Check this implementation of prod and test url.
 use crate::errors::Result;
 use crate::models::{FeatureSnapshot, PropertySnapshot, SecretManager, SecretPropertySnapshot};
-use crate::network::ServiceAddress;
 use crate::network::live_configuration::LiveConfigurationImpl;
+use crate::network::{ApiKeyTokenProvider, ServiceAddress, TokenProvider};
 use crate::{ConfigurationProvider, OfflineMode, RuntimeEventEmitter, TokenProviderImpl};
 
 use super::{ConfigurationId, RuntimeEventListener, RuntimeStatus};
@@ -41,6 +41,9 @@ pub struct ResolvedUrls {
     pub service_no_ssl: bool,
     /// Optional port parsed from the service URL override.
     pub service_port_override: Option<u16>,
+    /// When `true` a relay proxy is used: no IAM call is made and the raw API key is
+    /// sent as the `Authorization` header.
+    pub relay_proxy: bool,
 }
 
 /// AppConfiguration client connection to IBM Cloud.
@@ -75,11 +78,15 @@ impl AppConfigurationClientIBMCloud {
     ) -> Result<Self> {
         let service_address =
             Self::build_service_address(region, use_private_endpoint, &resolved_urls);
-        let token_provider = Box::new(Self::build_token_provider(
-            apikey,
-            use_private_endpoint,
-            &resolved_urls,
-        ));
+        let token_provider: Box<dyn TokenProvider> = if resolved_urls.relay_proxy {
+            Box::new(ApiKeyTokenProvider::new(apikey))
+        } else {
+            Box::new(Self::build_token_provider(
+                apikey,
+                use_private_endpoint,
+                &resolved_urls,
+            ))
+        };
 
         Ok(Self {
             client: AppConfigurationClientHttp::new(
@@ -142,6 +149,11 @@ impl AppConfigurationClientIBMCloud {
     }
 
     // ── Public helpers ───────────────────────────────────────────────────────
+
+    /// Immediately flush all pending analytics data to the server.
+    pub fn flush_records(&self) {
+        self.client.flush_records();
+    }
 
     pub fn get_secret(
         &self,
@@ -217,6 +229,7 @@ pub fn resolve_urls_from_service_override(
         token_url_override: Some(format!("https://{iam_base}/identity/token")),
         service_no_ssl: !use_ssl,
         service_port_override: port,
+        relay_proxy: false,
     }
 }
 
@@ -308,6 +321,21 @@ mod tests {
         assert_eq!(
             sa.base_url(ServiceAddressProtocol::Http),
             "https://private.eu-de.apprapp.cloud.ibm.com/apprapp"
+        );
+    }
+
+    #[test]
+    fn test_relay_proxy_url_ignores_private_endpoint() {
+        let mut urls = resolve_urls_from_service_override("http://relay.local:9000", true);
+        urls.relay_proxy = true;
+        let sa = AppConfigurationClientIBMCloud::build_service_address("us-south", true, &urls);
+        assert_eq!(
+            sa.base_url(ServiceAddressProtocol::Http),
+            "http://relay.local:9000/apprapp"
+        );
+        assert_eq!(
+            sa.base_url(ServiceAddressProtocol::Ws),
+            "ws://relay.local:9000/apprapp"
         );
     }
 
